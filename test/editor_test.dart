@@ -1,0 +1,255 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:tessera/src/core/theme.dart';
+import 'package:tessera/src/features/editor/screens/editor_screen.dart';
+import 'package:tessera/src/features/editor/widgets/calendar_access.dart';
+import 'package:tessera/src/features/editor/widgets/content_controls.dart';
+import 'package:tessera/src/features/editor/widgets/photo_controls.dart';
+import 'package:tessera/src/features/widgets/models/catalog.dart';
+import 'package:tessera/src/features/widgets/models/widget_style.dart';
+import 'package:tessera/src/features/widgets/providers/widget_providers.dart';
+
+import 'support/fake_app.dart';
+
+const _target = DraftTarget('clock.minimal');
+
+Future<ProviderContainer> _pumpEditor(
+  WidgetTester tester,
+  FakeEngine engine, {
+  String design = 'clock.minimal',
+}) async {
+  tester.view
+    ..physicalSize = const Size(420, 3200)
+    ..devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final container = await fakeContainer(engine);
+  addTearDown(container.dispose);
+  final router = GoRouter(
+    initialLocation: '/design/$design',
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (_, _) => const Scaffold(body: Text('gallery')),
+        routes: [
+          GoRoute(
+            path: 'design/:design',
+            builder: (_, state) =>
+                DraftEditorScreen(design: state.pathParameters['design']!),
+          ),
+        ],
+      ),
+    ],
+  );
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp.router(
+        theme: tesseraTheme(Brightness.light),
+        routerConfig: router,
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return container;
+}
+
+void main() {
+  testWidgets('a surface choice updates the preview style and the draft', (
+    tester,
+  ) async {
+    final container = await _pumpEditor(tester, FakeEngine());
+    await tester.tap(find.text('Gradient'));
+    await tester.pumpAndSettle();
+
+    expect(
+      container.read(styleProvider(_target)).background.kind,
+      BgKind.gradient,
+    );
+    expect(
+      container.read(storeProvider).draft(_target.design)!.background.kind,
+      BgKind.gradient,
+    );
+    expect(find.text('Blends into'), findsOneWidget);
+  });
+
+  testWidgets('a photo surface opens the picker and keeps the pick', (
+    tester,
+  ) async {
+    final engine = FakeEngine();
+    final container = await _pumpEditor(tester, engine);
+
+    await tester.tap(find.text('Photo'));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(styleProvider(_target)).background.kind,
+      BgKind.solid,
+      reason: 'a cancelled pick keeps the surface',
+    );
+
+    engine.pickedBackground = '3f1c0a9e5b7d2c4e6f8a0b1c2d3e4f50';
+    await tester.tap(find.text('Photo'));
+    await tester.pumpAndSettle();
+    final bg = container.read(styleProvider(_target)).background;
+    expect(bg.kind, BgKind.photo);
+    expect(bg.photo, '3f1c0a9e5b7d2c4e6f8a0b1c2d3e4f50');
+    expect(
+      container.read(storeProvider).draft(_target.design)!.background.photo,
+      '3f1c0a9e5b7d2c4e6f8a0b1c2d3e4f50',
+    );
+    expect(find.text('Choose another photo'), findsOneWidget);
+  });
+
+  testWidgets('a design toggle flips from its default', (tester) async {
+    final container = await _pumpEditor(tester, FakeEngine());
+    await tester.tap(find.text('Options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Seconds'));
+    await tester.pumpAndSettle();
+    expect(container.read(styleProvider(_target)).toggles['seconds'], true);
+  });
+
+  testWidgets('clock shows its elements and options but no content tab', (
+    tester,
+  ) async {
+    await _pumpEditor(tester, FakeEngine());
+    expect(find.text('Elements'), findsOneWidget);
+    expect(find.text('Options'), findsOneWidget);
+    expect(find.text('Content'), findsNothing);
+  });
+
+  testWidgets('a note design shows content but not unused tabs', (
+    tester,
+  ) async {
+    await _pumpEditor(tester, FakeEngine(), design: 'note.classic');
+    expect(find.text('Content'), findsOneWidget);
+    expect(find.text('Elements'), findsNothing);
+    expect(find.text('Options'), findsNothing);
+  });
+
+  testWidgets('an element overrides and resets on its own', (tester) async {
+    final container = await _pumpEditor(tester, FakeEngine());
+    await tester.tap(find.text('Elements'));
+    await tester.pumpAndSettle();
+    expect(find.text('Following the widget style'), findsOneWidget);
+
+    await tester.tap(find.text('Date'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('JetBrains Mono'));
+    await tester.pumpAndSettle();
+    expect(container.read(styleProvider(_target)).element('date').font, 'mono');
+    expect(
+      container
+          .read(storeProvider)
+          .draft('clock.minimal')!
+          .element('date')
+          .font,
+      'mono',
+    );
+    expect(container.read(styleProvider(_target)).font, 'sans');
+    expect(find.text('Custom overrides'), findsOneWidget);
+    expect(find.text('Reset date'), findsOneWidget);
+
+    await tester.drag(find.byType(Slider).at(1), const Offset(120, 0));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(styleProvider(_target)).element('date').scale,
+      greaterThan(1),
+    );
+
+    await tester.tap(find.text('Reset date'));
+    await tester.pumpAndSettle();
+    expect(container.read(styleProvider(_target)), style);
+    expect(find.text('Following the widget style'), findsOneWidget);
+  });
+
+  testWidgets('preview renders the live draft content and newest style', (
+    tester,
+  ) async {
+    final engine = FakeEngine();
+    final container = await _pumpEditor(tester, engine);
+    expect(engine.renders, isNotEmpty);
+    final first = engine.renders.last;
+    expect(first.style, style);
+    expect(first.content, container.read(contentProvider));
+    expect(first.requestId, isNotNull);
+
+    await tester.tap(find.text('Gradient'));
+    await tester.pumpAndSettle();
+    final last = engine.renders.last;
+    expect(last.style.background.kind, BgKind.gradient);
+    expect(last.requestId, greaterThan(first.requestId!));
+  });
+
+  testWidgets('switching size re-targets the pin action', (tester) async {
+    await _pumpEditor(tester, FakeEngine());
+    expect(find.text('Add 4×2 to home screen'), findsOneWidget);
+    await tester.tap(find.text('2×2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add 2×2 to home screen'), findsOneWidget);
+  });
+
+  testWidgets('reset restores the design defaults', (tester) async {
+    final container = await _pumpEditor(tester, FakeEngine());
+    await tester.tap(find.text('Gradient'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reset to design defaults'));
+    await tester.pumpAndSettle();
+    expect(container.read(styleProvider(_target)), style);
+  });
+
+  testWidgets('a declined pin says so and offers another try', (tester) async {
+    await _pumpEditor(tester, FakeEngine()..pinAccepted = false);
+    await tester.tap(find.text('Add 4×2 to home screen'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Your launcher declined'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+  });
+
+  testWidgets('a pin counts as placed only when the widget arrives', (
+    tester,
+  ) async {
+    final engine = FakeEngine();
+    final container = await _pumpEditor(tester, engine);
+    await tester.tap(find.text('Add 4×2 to home screen'));
+    await tester.pumpAndSettle();
+    expect(find.text('Confirm in the launcher prompt'), findsOneWidget);
+
+    engine.placedWidgets.add(
+      const PlacedWidget(
+        id: 12,
+        category: 'clock',
+        size: 'wide',
+        bound: true,
+        design: 'clock.minimal',
+        style: style,
+      ),
+    );
+    container.read(dataRevisionProvider.notifier).state++;
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('On your home screen'), findsOneWidget);
+
+    await tester.pumpAndSettle(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('gallery'), findsOneWidget);
+  });
+
+  test('content controls plug in per category', () {
+    expect(contentControls('note'), [
+      isA<NoteControls>(),
+      isA<ChecklistControls>(),
+    ]);
+    expect(contentControls('weather').single, isA<WeatherControls>());
+    expect(contentControls('countdown'), [
+      isA<CountdownControls>(),
+      isA<EventsControls>(),
+    ]);
+    expect(contentControls('photo').single, isA<PhotoControls>());
+    expect(contentControls('calendar').single, isA<CalendarAccessControls>());
+    expect(contentControls('sky').single, isA<WeatherControls>());
+    expect(contentControls('clock'), isEmpty);
+  });
+}

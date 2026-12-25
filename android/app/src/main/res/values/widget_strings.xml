@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_clock">Clocks — dot matrix, analog, word and world time</string>
+    <string name="widget_battery">Battery — live level, charging and history</string>
+    <string name="widget_calendar">Today at a glance</string>
+    <string name="widget_weather">Conditions and forecast for your city</string>
+    <string name="widget_countdown">Days until what matters</string>
+    <string name="widget_note">A line worth keeping in view</string>
+    <string name="widget_photo">Your photos — framed, masked, dotted and shuffled</string>
+    <string name="widget_sky">Sun and moon — daylight, golden hour and phase, offline</string>
+    <string name="widget_device">Storage, memory, network and uptime</string>
+</resources>

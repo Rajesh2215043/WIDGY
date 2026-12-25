@@ -1,0 +1,214 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:core_theme/core_theme.dart';
+import 'package:core_update/core_update.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tessera/src/core/theme.dart';
+import 'package:tessera/src/features/settings/settings_providers.dart';
+import 'package:tessera/src/features/widgets/data/tessera_store.dart';
+import 'package:tessera/src/features/widgets/data/vault.dart';
+import 'package:tessera/src/features/widgets/models/catalog.dart';
+import 'package:tessera/src/features/widgets/models/widget_content.dart';
+import 'package:tessera/src/features/widgets/models/widget_style.dart';
+import 'package:tessera/src/features/widgets/providers/widget_providers.dart';
+import 'package:tessera/src/features/widgets/services/engine.dart';
+
+/// A 1×1 transparent PNG.
+final pixel = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+);
+
+const style = WidgetStyle(
+  font: 'sans',
+  weight: 400,
+  scale: 1,
+  tracking: 0,
+  text: Color(0xFFFFFFFF),
+  accent: Color(0xFFD4FF3A),
+  background: Background(
+    kind: BgKind.solid,
+    color: Color(0xFF0C0C0D),
+    color2: Color(0xFF1F2023),
+  ),
+  opacity: 1,
+  radius: 24,
+  padding: 16,
+);
+
+const catalog = Catalog(
+  fonts: [
+    FontInfo('sans', 'Inter Tight', [100, 400, 700]),
+    FontInfo('mono', 'JetBrains Mono', [400, 700]),
+  ],
+  categories: [CategoryInfo('clock', 'Clock'), CategoryInfo('note', 'Note')],
+  designs: [
+    DesignInfo(
+      id: 'clock.minimal',
+      category: 'clock',
+      name: 'Minimal',
+      blurb: 'Time and date.',
+      motion: null,
+      sizes: [
+        SizeInfo('wide', 4, 2, 350, 170),
+        SizeInfo('small', 2, 2, 170, 170),
+      ],
+      defaults: style,
+      toggles: [SwitchToggle('seconds', 'Seconds', false)],
+      elements: [
+        ElementInfo(id: 'time', label: 'Time'),
+        ElementInfo(id: 'date', label: 'Date'),
+        ElementInfo(id: 'label', label: 'Label'),
+      ],
+      signals: {'BATTERY'},
+    ),
+    DesignInfo(
+      id: 'note.classic',
+      category: 'note',
+      name: 'Note',
+      blurb: 'A line worth keeping.',
+      motion: null,
+      sizes: [SizeInfo('wide', 4, 2, 350, 170)],
+      defaults: style,
+      toggles: [],
+    ),
+  ],
+);
+
+class FakeEngine extends Engine {
+  bool pinAccepted = true;
+  final List<PlacedWidget> placedWidgets = [];
+
+  /// Preview PNG per size id; sizes without one render [pixel].
+  final Map<String, Uint8List> previews = {};
+
+  /// Specimen PNG per font key; fonts without one render [pixel].
+  final Map<String, Uint8List> specimens = {};
+
+  /// Every preview render asked for, in order.
+  final List<
+    ({
+      String design,
+      WidgetStyle style,
+      String size,
+      WidgetContent? content,
+      int? requestId,
+    })
+  >
+  renders = [];
+
+  @override
+  Future<Uint8List> render(
+    String design,
+    WidgetStyle style,
+    SizeInfo size, {
+    WidgetContent? content,
+    int? requestId,
+  }) {
+    renders.add((
+      design: design,
+      style: style,
+      size: size.id,
+      content: content,
+      requestId: requestId,
+    ));
+    return Future.value(previews[size.id] ?? pixel);
+  }
+
+  @override
+  Future<Uint8List> specimen(
+    String font,
+    int weight,
+    String text,
+    double size,
+    Color color,
+  ) => Future.value(specimens[font] ?? pixel);
+
+  @override
+  Future<List<PlacedWidget>> placed() => Future.value(List.of(placedWidgets));
+
+  /// Every bind the editor pushed, in order.
+  final List<(int, String, WidgetStyle)> binds = [];
+
+  @override
+  Future<bool> bind(int id, String design, WidgetStyle style) async {
+    if (!placedWidgets.any((p) => p.id == id)) return false;
+    binds.add((id, design, style));
+    return true;
+  }
+
+  /// What the photo picker returns; null is a cancelled pick.
+  String? pickedBackground;
+
+  @override
+  Future<String?> pickBackground() => Future.value(pickedBackground);
+
+  @override
+  Future<bool> canPin() => Future.value(true);
+
+  @override
+  Future<bool> pin(String design, WidgetStyle style, SizeInfo size) =>
+      Future.value(pinAccepted);
+}
+
+/// Documents kept in memory, as JSON round-trips like the encrypted vault.
+class MemoryDocuments implements Documents {
+  final Map<String, String> docs = {};
+
+  @override
+  Future<Object?> read(String name) async =>
+      docs[name] == null ? null : jsonDecode(docs[name]!);
+
+  @override
+  Future<void> write(String name, Object? value) async =>
+      docs[name] = jsonEncode(value);
+}
+
+/// Answers every check with [next], without touching the network.
+class FakeUpdateService implements IUpdateService {
+  UpdateCheck next = const UpToDate();
+  final opened = <UpdateInfo>[];
+
+  @override
+  Future<UpdateCheck> check() => Future.value(next);
+
+  @override
+  Future<bool> openDownload(UpdateInfo info) {
+    opened.add(info);
+    return Future.value(true);
+  }
+}
+
+Future<ProviderContainer> fakeContainer(
+  FakeEngine engine, {
+  Map<String, Object> prefs = const {},
+  IUpdateService? updates,
+}) async {
+  SharedPreferences.setMockInitialValues(prefs);
+  final sp = await SharedPreferences.getInstance();
+  final store = await TesseraStore.open(sp, MemoryDocuments());
+  final appearance = await AppearanceController.load();
+  return ProviderContainer(
+    overrides: [
+      sharedPreferencesProvider.overrideWithValue(sp),
+      storeProvider.overrideWithValue(store),
+      engineProvider.overrideWithValue(engine),
+      catalogProvider.overrideWithValue(catalog),
+      minuteProvider.overrideWith((ref) => Stream.value(DateTime(2026))),
+      appearanceProvider.overrideWithValue(appearance),
+      updateServiceProvider.overrideWithValue(updates ?? FakeUpdateService()),
+      appVersionProvider.overrideWith((ref) => '0.2.1'),
+    ],
+  );
+}
+
+Widget themed(ProviderContainer container, Widget child, {ThemeData? theme}) =>
+    UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        theme: theme ?? tesseraTheme(Brightness.light),
+        home: child,
+      ),
+    );
